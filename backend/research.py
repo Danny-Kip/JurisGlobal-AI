@@ -13,7 +13,13 @@ from chatbot import (
 )
 from database import get_db
 from deps import require_permission
-from jurisdiction_schemas import ResearchMatch, ResearchRequest, ResearchResponse
+from jurisdiction_schemas import (
+    FollowupRequest,
+    ResearchMatch,
+    ResearchConversationMessage,
+    ResearchRequest,
+    ResearchResponse,
+)
 from models import Jurisdiction, LegalDocument, User
 
 router = APIRouter(prefix="/research", tags=["research"])
@@ -217,14 +223,6 @@ def search_research(
         ai_generated=ai_answer is not None,
         matches=matches,
     )
-
-
-class FollowupRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=2000)
-    jurisdiction_code: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
-    audience: Literal["lawyer", "judge", "prosecutor", "researcher", "other"] = "researcher"
-    other_role: str | None = Field(default=None, max_length=80)
-    conversation: list[ResearchConversationMessage] = Field(default_factory=list, max_length=20)
 
 
 @router.post("/followup")

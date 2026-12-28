@@ -40,6 +40,14 @@ class ResearchConversationMessage(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
 
 
+class FollowupRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    jurisdiction_code: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
+    audience: Literal["lawyer", "judge", "prosecutor", "researcher", "other"] = "researcher"
+    other_role: str | None = Field(default=None, max_length=80)
+    conversation: list[ResearchConversationMessage] = Field(default_factory=list, max_length=20)
+
+
 class ResearchRequest(BaseModel):
     question: str = Field(min_length=3, max_length=20000)
     jurisdiction_code: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
