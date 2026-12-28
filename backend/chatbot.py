@@ -387,7 +387,7 @@ def generate_followup_answer(
             {"role": "user", "content": user_message},
         ],
         temperature=0.2,
-        max_tokens=512,
+        max_tokens=1024,
     )
     return answer
 
@@ -417,8 +417,10 @@ def generate_general_research_answer(
         "Tell the user what details or current primary law need to be "
         "confirmed. Do not refuse solely because retrieved sources are unavailable. "
         + _perspective_instruction(audience)
-        + " Keep replies short and clear unless the researcher asks for detail. "
-        "Be honest when unsure. "
+        + " Provide a thorough, well-structured response. Use headings, "
+        "bullet points, and numbered lists where helpful. Cover the key "
+        "legal issues, relevant principles, and practical implications. "
+        "Keep replies clear and organised. Be honest when unsure. "
         "End with exactly 2-3 short suggested follow-up questions the "
         "researcher can click, each on its own line starting with '- '. "
         "Use conversation history only to understand follow-up context, not as "
@@ -440,6 +442,6 @@ def generate_general_research_answer(
             {"role": "user", "content": user_message},
         ],
         temperature=0.2,
-        max_tokens=512,
+        max_tokens=1024,
     )
     return answer
