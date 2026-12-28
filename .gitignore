@@ -1,6 +1,5 @@
 ﻿# Root-level ignores (frontend build artifacts)
 BUILD_ID
-README.md
 app-path-routes-manifest.json
 build-manifest.json
 build/
@@ -10,7 +9,6 @@ fallback-build-manifest.json
 images-manifest.json
 next-minimal-server.js.nft.json
 next-server.js.nft.json
-package.json
 prerender-manifest.json
 required-server-files.js
 required-server-files.json
