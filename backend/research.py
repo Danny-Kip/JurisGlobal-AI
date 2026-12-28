@@ -1,10 +1,13 @@
 ﻿from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
+from typing import Literal
 
 from chatbot import (
     AIConfigurationError,
     InvalidResearchCitationsError,
+    generate_followup_answer,
     generate_general_research_answer,
     generate_research_answer,
 )
@@ -214,3 +217,48 @@ def search_research(
         ai_generated=ai_answer is not None,
         matches=matches,
     )
+
+
+class FollowupRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    jurisdiction_code: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
+    audience: Literal["lawyer", "judge", "prosecutor", "researcher", "other"] = "researcher"
+    other_role: str | None = Field(default=None, max_length=80)
+    conversation: list[ResearchConversationMessage] = Field(default_factory=list, max_length=20)
+
+
+@router.post("/followup")
+def followup_research(
+    payload: FollowupRequest,
+    user: User = Depends(require_permission("research:read")),
+    db: Session = Depends(get_db),
+):
+    jurisdiction_code = (
+        payload.jurisdiction_code or user.default_jurisdiction_code
+    ).upper()
+    jurisdiction = (
+        db.query(Jurisdiction)
+        .filter(Jurisdiction.code == jurisdiction_code, Jurisdiction.is_active.is_(True))
+        .first()
+    )
+    jurisdiction_name = jurisdiction.name if jurisdiction else jurisdiction_code
+
+    conversation = [
+        {"role": m.role, "content": m.content} for m in payload.conversation
+    ]
+
+    try:
+        answer = generate_followup_answer(
+            payload.question.strip(),
+            jurisdiction_name,
+            audience=payload.audience,
+            other_role=payload.other_role,
+            conversation=conversation,
+        )
+    except AIConfigurationError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+    if answer is None:
+        answer = "AI is not configured. Cannot answer follow-up."
+
+    return {"answer": answer, "jurisdiction_name": jurisdiction_name}

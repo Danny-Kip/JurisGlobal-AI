@@ -2,11 +2,12 @@
 import os
 import re
 import time
-import urllib.parse
 import urllib.error
+import urllib.parse
 import urllib.request
-
 from fastapi import HTTPException
+
+from fastapi.responses import StreamingResponse
 
 
 class AIConfigurationError(RuntimeError):
@@ -59,7 +60,7 @@ def _ai_settings() -> tuple[str, str, str, str]:
     )
     api_url = os.getenv("AI_API_URL", default_url).strip()
     api_key = os.getenv("AI_API_KEY", "").strip()
-    default_model = "qwen2.5:1.5b" if provider == "ollama" else "gpt-4o-mini"
+    default_model = "qwen2.5:3b" if provider == "ollama" else "gpt-4o-mini"
     model = os.getenv("AI_MODEL", default_model).strip() or default_model
     return provider, api_url, api_key, model
 
@@ -171,10 +172,77 @@ def _call_ai(
     raise last_error  # type: ignore[misc]
 
 
+def _stream_ai(
+    messages: list[dict[str, str]],
+    *,
+    temperature: float = 0.2,
+    max_tokens: int | None = None,
+):
+    """Generator that yields AI response chunks as they arrive (Ollama streaming)."""
+    provider, api_url, api_key, model = _ai_settings()
+    if provider != "ollama":
+        # Fall back to non-streaming for OpenAI (simpler)
+        content = _call_ai(messages, temperature=temperature, max_tokens=max_tokens)
+        yield content
+        return
+
+    parsed_url = urllib.parse.urlparse(api_url)
+    if (
+        parsed_url.scheme != "http"
+        or parsed_url.hostname not in {"127.0.0.1", "localhost", "::1"}
+    ):
+        raise HTTPException(
+            status_code=500,
+            detail="Ollama must use a local HTTP endpoint.",
+        )
+
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": True,
+        "options": {"temperature": temperature},
+    }
+    if max_tokens is not None:
+        payload["options"]["num_predict"] = max_tokens
+
+    data = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    request = urllib.request.Request(
+        api_url,
+        data=data,
+        headers=headers,
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+    try:
+        with opener(request, timeout=300) as response:
+            for raw_line in response:
+                line = raw_line.decode("utf-8").strip()
+                if not line:
+                    continue
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if chunk.get("done"):
+                    break
+                content = chunk.get("message", {}).get("content", "")
+                if content:
+                    yield content
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="The local Ollama server could not be reached. Start Ollama "
+            "and confirm the selected model is installed.",
+        ) from exc
+
+
 def generate_research_answer(
     question: str,
     jurisdiction_name: str,
     sources: list[dict[str, str]],
+    *,
     audience: str = "researcher",
     other_role: str | None = None,
     conversation: list[dict[str, str]] | None = None,
@@ -221,11 +289,13 @@ def generate_research_answer(
         + role_instructions
         + " Work step by step. Start with a short 'Thinking:' block that "
         "explains how you are reading the question and sources. Then give "
-        "cited bullet facts—every factual claim must end with one or more "
+        "cited bullet facts—every factual claim should include one or more "
         "exact source labels such as [D1]. If the sources do not establish an "
         "answer, say so and cite the closest passage. Do not invent citations. "
-        "End with exactly one or two short clarifying questions that invite "
-        "the user to narrow the issue, add facts, or continue the research. "
+        "Keep replies short and clear unless the researcher asks for detail. "
+        "Be honest when unsure. "
+        "End with exactly 2-3 short suggested follow-up questions the "
+        "researcher can click, each on its own line starting with '- '. "
         "Conversation history is context only, not additional evidence."
     )
     user_message = json.dumps(
@@ -255,9 +325,6 @@ def generate_research_answer(
         )
 
     for line in lines:
-        # Reasoning blocks, headers, and clarifying questions are part of the
-        # conversation; only factual claims that carry source citations are
-        # checked for validity.
         is_thinking = line.lower().startswith(("thinking:", "thought:", "reasoning:"))
         is_header = line.endswith(":")
         is_question = line.rstrip().endswith("?")
@@ -271,9 +338,64 @@ def generate_research_answer(
     return answer
 
 
+def generate_followup_answer(
+    question: str,
+    jurisdiction_name: str,
+    *,
+    audience: str = "researcher",
+    other_role: str | None = None,
+    conversation: list[dict[str, str]] | None = None,
+) -> str | None:
+    """Answer a follow-up question from conversation context (no new search)."""
+    provider, _, api_key, _ = _ai_settings()
+    if provider == "openai" and not api_key:
+        return None
+
+    role_label = other_role.strip() if audience == "other" and other_role else audience
+    _role_map = {
+        "lawyer": "legal counterpart",
+        "judge": "neutral judicial sounding board",
+        "prosecutor": "prosecutorial counterpart",
+        "researcher": "research collaborator",
+    }
+    role_desc = _role_map.get(role_label, "legal assistant")
+
+    system = (
+        "You are a legal research assistant having a conversation with the "
+        "user. You have already provided research on this topic. Answer the "
+        "follow-up question directly and concisely using only the information "
+        "in the conversation history. Do not use prior knowledge, the internet, "
+        "or unstated assumptions. Do not invent sources or citations. "
+        "Be honest when unsure. Keep replies short and clear unless the "
+        "researcher asks for detail. "
+        "End with exactly 2-3 short suggested follow-up questions the "
+        "researcher can click, each on its own line starting with '- '."
+    )
+    user_message = json.dumps(
+        {
+            "jurisdiction": jurisdiction_name,
+            "question": question,
+            "audience": audience,
+            "other_role": other_role,
+            "conversation": conversation or [],
+        },
+        ensure_ascii=False,
+    )
+    answer = _call_ai(
+        [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_message},
+        ],
+        temperature=0.2,
+        max_tokens=512,
+    )
+    return answer
+
+
 def generate_general_research_answer(
     question: str,
     jurisdiction_name: str,
+    *,
     audience: str = "researcher",
     other_role: str | None = None,
     conversation: list[dict[str, str]] | None = None,
@@ -281,6 +403,8 @@ def generate_general_research_answer(
     provider, _, api_key, _ = _ai_settings()
     if provider == "openai" and not api_key:
         return None
+
+    role_label = other_role.strip() if audience == "other" and other_role else audience
 
     system = (
         "You are a legal information assistant having a conversation with the "
@@ -291,14 +415,12 @@ def generate_general_research_answer(
         "quotations, source labels, or URLs. Explain material uncertainty and "
         "distinguish general principles from jurisdiction-specific rules. "
         "Tell the user what details or current primary law need to be "
-        "confirmed. Do not refuse solely because retrieved sources are "
-        "unavailable. "
+        "confirmed. Do not refuse solely because retrieved sources are unavailable. "
         + _perspective_instruction(audience)
-        + " Work step by step. Start with a short 'Thinking:' block that "
-        "explains how you are reading the question. Then give concise bullet "
-        "points (no more than five, no [D#] labels). End with exactly one or "
-        "two short clarifying questions that invite the user to narrow the "
-        "issue, add facts, or continue the research. "
+        + " Keep replies short and clear unless the researcher asks for detail. "
+        "Be honest when unsure. "
+        "End with exactly 2-3 short suggested follow-up questions the "
+        "researcher can click, each on its own line starting with '- '. "
         "Use conversation history only to understand follow-up context, not as "
         "verified legal authority."
     )
@@ -320,4 +442,4 @@ def generate_general_research_answer(
         temperature=0.2,
         max_tokens=512,
     )
-    return re.sub(r"\s+\[D\d+\]", "", answer).strip()
+    return answer
