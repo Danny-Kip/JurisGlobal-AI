@@ -1,0 +1,13 @@
+{
+  "/(app)/cases/new/page": "/cases/new",
+  "/(app)/cases/page": "/cases",
+  "/(app)/coverage/page": "/coverage",
+  "/(app)/dashboard/page": "/dashboard",
+  "/(app)/research/page": "/research",
+  "/_global-error/page": "/_global-error",
+  "/_not-found/page": "/_not-found",
+  "/login/page": "/login",
+  "/mfa/page": "/mfa",
+  "/page": "/",
+  "/register/page": "/register"
+}
