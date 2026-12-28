@@ -1,0 +1,9 @@
+fastapi
+sqlalchemy
+uvicorn[standard]
+bcrypt
+pyjwt
+email-validator
+pycountry
+pyotp
+python-dotenv
